@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>Trend-Prognose</title>
+<!--
+  Trend-Prognose – minimalistische Webapp
+  Enthält KEINE API-Keys. Jede Person trägt ihre eigenen Keys in der App ein;
+  sie werden ausschließlich im localStorage des eigenen Browsers gespeichert
+  und nur direkt an Alpha Vantage bzw. Twelve Data gesendet.
+-->
+<style>
+  :root{
+    --bg:#ffffff; --fg:#14161a; --muted:#6b7280; --line:#e5e7eb; --card:#f7f7f8;
+    --accent:#2563eb; --band:rgba(37,99,235,.14); --up:#15803d; --down:#b91c1c;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#0f1115; --fg:#e8eaed; --muted:#9aa0a6; --line:#262a31; --card:#171a20;
+      --accent:#60a5fa; --band:rgba(96,165,250,.18); --up:#4ade80; --down:#f87171;
+    }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--fg);
+    font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  main{max-width:640px;margin:0 auto;padding:16px 16px 40px}
+  header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+  h1{font-size:20px;margin:0;font-weight:650;letter-spacing:-.01em}
+  h2{font-size:17px;margin:0 0 12px}
+  button{font:inherit;color:inherit;background:none;border:1px solid var(--line);
+    border-radius:10px;padding:8px 12px;cursor:pointer}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.icon{border:none;font-size:20px;padding:6px 8px}
+  input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);
+    border-radius:10px;padding:10px 12px;width:100%}
+  label{display:block;font-size:14px;color:var(--muted);margin:12px 0 6px}
+  .hidden{display:none!important}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
+  .row{display:flex;gap:8px;align-items:center}
+  .row > input{flex:1}
+  .muted{color:var(--muted);font-size:14px}
+  .small{font-size:13px}
+  .tabs{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}
+  .tabs button{border-radius:999px;padding:6px 12px;font-size:14px}
+  .tabs button.on{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+  ul.list{list-style:none;margin:0;padding:0}
+  ul.list li{display:flex;justify-content:space-between;align-items:center;
+    padding:12px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+  ul.list li:last-child{border-bottom:none}
+  .tk{font-weight:600}
+  .num{font-variant-numeric:tabular-nums;text-align:right}
+  .up{color:var(--up)} .down{color:var(--down)}
+  .msg{padding:12px;border-radius:10px;background:var(--card);border:1px solid var(--line);font-size:14px}
+  .msg.err{border-color:var(--down)}
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+  .stat{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px}
+  .stat .k{font-size:12px;color:var(--muted)}
+  .stat .v{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums}
+  svg{width:100%;height:auto;display:block}
+  .chart text{fill:var(--muted);font-size:17px}
+  .toggle{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted);margin-top:4px}
+  .toggle input{width:auto}
+  footer{margin-top:24px;font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>📈 Trend-Prognose</h1>
+    <button class="icon" id="btnSettings" aria-label="Einstellungen">⚙️</button>
+  </header>
+
+  <!-- Einstellungen -->
+  <section id="settings" class="card hidden">
+    <h2>API-Keys</h2>
+    <p class="muted small">Die Keys werden nur in diesem Browser gespeichert (localStorage) und nie in den Code geschrieben.</p>
+    <label for="avKey">Alpha Vantage – für die Trend-Liste</label>
+    <input id="avKey" type="password" autocomplete="off" placeholder="Key einfügen">
+    <label for="tdKey">Twelve Data – für Kursverlauf & Prognose</label>
+    <input id="tdKey" type="password" autocomplete="off" placeholder="Key einfügen">
+    <label class="toggle" style="margin-top:14px"><input type="checkbox" id="demoToggle"> Demo-Modus (simulierte Daten, keine Keys nötig)</label>
+    <div class="row" style="margin-top:14px">
+      <button class="primary" id="btnSave">Speichern</button>
+      <button id="btnClear">Keys löschen</button>
+    </div>
+    <p class="muted small" style="margin-top:12px">
+      Kostenlose Keys: <a href="https://www.alphavantage.co/support/#api-key" target="_blank" rel="noopener">alphavantage.co</a> ·
+      <a href="https://twelvedata.com/register" target="_blank" rel="noopener">twelvedata.com</a>
+    </p>
+  </section>
+
+  <div id="demoBanner" class="msg hidden" style="margin-bottom:16px">
+    🧪 <strong>Demo-Modus:</strong> Alle Kurse und Aktien sind frei erfunden. Für echte Daten Keys unter ⚙️ eintragen.
+  </div>
+
+  <!-- Liste -->
+  <section id="listView">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px">
+        <h2 style="margin:0" id="listTitle">Im Trend (USA)</h2>
+        <button id="btnRefresh" class="small">↻ Aktualisieren</button>
+      </div>
+      <div class="tabs" id="tabs">
+        <button data-tab="top_gainers" class="on">Gewinner</button>
+        <button data-tab="top_losers">Verlierer</button>
+        <button data-tab="most_actively_traded">Meistgehandelt</button>
+      </div>
+      <label class="toggle"><input type="checkbox" id="hidePenny" checked> Pennystocks (&lt; 1 $) ausblenden</label>
+      <div id="listMsg" class="msg hidden" style="margin-top:12px"></div>
+      <ul class="list" id="list"></ul>
+      <p class="muted small" id="listMeta"></p>
+    </div>
+
+    <form class="card" id="searchForm">
+      <label for="symbol" style="margin-top:0">Oder Symbol direkt eingeben</label>
+      <div class="row">
+        <input id="symbol" placeholder="z. B. AAPL" autocapitalize="characters" autocomplete="off">
+        <button class="primary" type="submit">Los</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- Detail -->
+  <section id="detailView" class="hidden">
+    <button id="btnBack" style="margin-bottom:12px">← Zurück</button>
+    <div class="card">
+      <div class="row" style="justify-content:space-between;align-items:baseline">
+        <h2 id="dTitle" style="margin:0"></h2>
+        <span id="dPrice" class="num" style="font-weight:600"></span>
+      </div>
+      <div class="tabs" id="horizon" style="margin-top:12px">
+        <button data-h="5">5 Tage</button>
+        <button data-h="10" class="on">10 Tage</button>
+        <button data-h="20">20 Tage</button>
+      </div>
+      <div id="detailMsg" class="msg hidden"></div>
+      <div id="chartWrap"></div>
+      <div class="stats" id="stats"></div>
+      <p class="muted small" style="margin-top:12px">
+        Methode: Random Walk mit Drift. Durchschnittliche Tagesrendite und Schwankung der letzten 60 Handelstage
+        werden fortgeschrieben; das Band zeigt den Bereich, in dem der Kurs mit ca. 90 % Wahrscheinlichkeit
+        landen würde, <em>wenn</em> sich das Verhalten nicht ändert.
+      </p>
+    </div>
+  </section>
+
+  <footer>
+    Nur zur Veranschaulichung, keine Anlageberatung. Prognosen aus vergangenen Kursen sind kaum verlässlich –
+    gerade bei Trend-Aktien. Daten: Alpha Vantage, Twelve Data (teils verzögert).
+  </footer>
+</main>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---------- Speicher (mit Fallback, falls localStorage blockiert ist) ----------
+  const mem = {};
+  const store = {
+    get(k){ try { return localStorage.getItem(k); } catch { return mem[k] ?? null; } },
+    set(k,v){ try { localStorage.setItem(k,v); } catch { mem[k] = v; } },
+    del(k){ try { localStorage.removeItem(k); } catch { delete mem[k]; } }
+  };
+  const KEY_AV = 'tp_av_key', KEY_TD = 'tp_td_key', KEY_DEMO = 'tp_demo';
+
+  // Demo aktiv, wenn explizit eingeschaltet – oder automatisch, solange keine Keys da sind
+  function isDemo(){
+    const f = store.get(KEY_DEMO);
+    if (f === '1') return true;
+    if (f === '0') return false;
+    return !store.get(KEY_AV) && !store.get(KEY_TD);
+  }
+  function updateDemoUI(){
+    const d = isDemo();
+    $('demoBanner').classList.toggle('hidden', !d);
+    $('listTitle').textContent = d ? 'Im Trend (Demo)' : 'Im Trend (USA)';
+  }
+
+  // ---------- Demo-Daten (deterministisch pro Symbol) ----------
+  function seededRng(str){
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++){ h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    let a = h >>> 0;
+    return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  }
+  function gauss(rng){ return Math.sqrt(-2 * Math.log(rng() || 1e-9)) * Math.cos(2 * Math.PI * rng()); }
+
+  function tradingDays(count){
+    const days = [], d = new Date(); d.setHours(12, 0, 0, 0);
+    while (days.length < count){
+      d.setDate(d.getDate() - 1);
+      if (d.getDay() !== 0 && d.getDay() !== 6) days.push(d.toISOString().slice(0, 10));
+    }
+    return days.reverse();
+  }
+
+  function demoSeries(sym){
+    const rng = seededRng(sym + '|' + new Date().toISOString().slice(0, 10));
+    const days = tradingDays(250);
+    const drift = (rng() - 0.4) * 0.004;      // leicht positiver Bias
+    const vol = 0.012 + rng() * 0.04;
+    let p = 5 + rng() * 250;
+    const pts = days.map((d, i) => {
+      // letzter Tag mit kräftigerem Ausschlag → "Trend"
+      const shock = i === days.length - 1 ? gauss(rng) * vol * 4 : gauss(rng) * vol;
+      p *= Math.exp(drift - vol * vol / 2 + shock);
+      return { d, c: Math.max(p, 0.05) };
+    });
+    return { sym, name: sym, currency: 'USD', pts, demo: true };
+  }
+
+  const DEMO_TICKERS = ['NOVX','QBTX','HELIX','ORBT','VOLTA','KRNL','LUMA','ZEPH','PYRO','AXON9',
+    'MERID','FJORD','CRUX','STRAT','EMBR','TIDE','NEXA','BOLT7','QUILL','SOLR','DRFT','GLYPH',
+    'RIVET','ARCO','VANTX','HALO8','PIXL','CEDR','MAGN','OKTA9'];
+
+  function demoMovers(){
+    const rows = DEMO_TICKERS.map(t => {
+      const s = demoSeries(t), n = s.pts.length;
+      const last = s.pts[n - 1].c, prev = s.pts[n - 2].c;
+      const rng = seededRng('vol' + t);
+      return {
+        ticker: t, price: last.toFixed(2),
+        change_percentage: ((last / prev - 1) * 100).toFixed(2) + '%',
+        volume: Math.round(1e6 + rng() * 9e7)
+      };
+    });
+    const byCh = rows.slice().sort((a, b) => parseFloat(b.change_percentage) - parseFloat(a.change_percentage));
+    return {
+      last_updated: 'Demo – simulierte Daten',
+      top_gainers: byCh.slice(0, 10),
+      top_losers: byCh.slice(-10).reverse(),
+      most_actively_traded: rows.slice().sort((a, b) => b.volume - a.volume).slice(0, 10)
+    };
+  }
+
+  function cacheGet(name, ttlMs){
+    const raw = store.get('tp_cache_' + name);
+    if (!raw) return null;
+    try {
+      const o = JSON.parse(raw);
+      return (Date.now() - o.t < ttlMs) ? o.d : null;
+    } catch { return null; }
+  }
+  function cacheSet(name, data){
+    store.set('tp_cache_' + name, JSON.stringify({ t: Date.now(), d: data }));
+  }
+
+  // ---------- Hilfsfunktionen ----------
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmt = (n, d=2) => Number(n).toLocaleString('de-DE', { minimumFractionDigits:d, maximumFractionDigits:d });
+  const pct = n => (n >= 0 ? '+' : '') + fmt(n * 100, 1) + ' %';
+  function showMsg(el, text, isErr){
+    el.textContent = text;
+    el.classList.toggle('err', !!isErr);
+    el.classList.remove('hidden');
+  }
+  const hideMsg = el => el.classList.add('hidden');
+
+  async function getJSON(url){
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Serverfehler (HTTP ' + res.status + ')');
+    return res.json();
+  }
+
+  // ---------- Einstellungen ----------
+  function openSettings(show){
+    $('settings').classList.toggle('hidden', !show);
+    if (show){
+      $('avKey').value = store.get(KEY_AV) || '';
+      $('tdKey').value = store.get(KEY_TD) || '';
+      $('demoToggle').checked = isDemo();
+    }
+  }
+  $('btnSettings').onclick = () => openSettings($('settings').classList.contains('hidden'));
+  $('btnSave').onclick = () => {
+    const av = $('avKey').value.trim(), td = $('tdKey').value.trim();
+    av ? store.set(KEY_AV, av) : store.del(KEY_AV);
+    td ? store.set(KEY_TD, td) : store.del(KEY_TD);
+    store.set(KEY_DEMO, $('demoToggle').checked ? '1' : '0');
+    openSettings(false);
+    updateDemoUI();
+    showView(false);
+    loadMovers(false);
+  };
+  $('btnClear').onclick = () => {
+    store.del(KEY_AV); store.del(KEY_TD);
+    $('avKey').value = ''; $('tdKey').value = '';
+  };
+
+  // ---------- Trend-Liste (Alpha Vantage) ----------
+  let movers = null, tab = 'top_gainers';
+
+  async function loadMovers(force){
+    const key = store.get(KEY_AV);
+    const msg = $('listMsg');
+    if (isDemo()){ movers = demoMovers(); hideMsg(msg); renderList(); return; }
+    if (!key){
+      $('list').innerHTML = '';
+      showMsg(msg, 'Trag oben unter ⚙️ deinen Alpha-Vantage-Key ein, um die Trend-Liste zu laden.');
+      return;
+    }
+    const cached = force ? null : cacheGet('movers', 6 * 3600e3);
+    if (cached){ movers = cached; hideMsg(msg); renderList(); return; }
+
+    showMsg(msg, 'Lade Trend-Liste …');
+    try {
+      const data = await getJSON('https://www.alphavantage.co/query?function=TOP_GAINERS_LOSERS&apikey=' + encodeURIComponent(key));
+      const problem = data['Error Message'] || data['Information'] || data['Note'];
+      if (problem || !data.top_gainers) throw new Error(problem || 'Unerwartete Antwort von Alpha Vantage.');
+      movers = data;
+      cacheSet('movers', data);
+      hideMsg(msg);
+      renderList();
+    } catch (e){
+      showMsg(msg, 'Konnte die Trend-Liste nicht laden: ' + e.message, true);
+    }
+  }
+
+  function renderList(){
+    if (!movers) return;
+    const hidePenny = $('hidePenny').checked;
+    const items = (movers[tab] || []).filter(x => !hidePenny || parseFloat(x.price) >= 1);
+    $('list').innerHTML = items.length ? items.map(x => {
+      const ch = parseFloat(x.change_percentage);
+      return `<li data-sym="${esc(x.ticker)}">
+        <span class="tk">${esc(x.ticker)}</span>
+        <span class="num">${fmt(parseFloat(x.price))} $<br>
+          <span class="small ${ch >= 0 ? 'up' : 'down'}">${ch >= 0 ? '+' : ''}${fmt(ch,1)} %</span></span>
+      </li>`;
+    }).join('') : '<li class="muted">Keine Einträge.</li>';
+    $('listMeta').textContent = movers.last_updated ? 'Stand: ' + movers.last_updated : '';
+  }
+
+  $('tabs').onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    tab = b.dataset.tab;
+    [...$('tabs').children].forEach(x => x.classList.toggle('on', x === b));
+    renderList();
+  };
+  $('hidePenny').onchange = renderList;
+  $('btnRefresh').onclick = () => loadMovers(true);
+  $('list').onclick = e => {
+    const li = e.target.closest('li[data-sym]');
+    if (li) openDetail(li.dataset.sym, true);
+  };
+  $('searchForm').onsubmit = e => {
+    e.preventDefault();
+    const s = $('symbol').value.trim().toUpperCase();
+    if (s) openDetail(s, true);
+  };
+
+  // ---------- Detail & Prognose (Twelve Data) ----------
+  let series = null, horizon = 10, currentSym = null;
+
+  function showView(detail){
+    $('listView').classList.toggle('hidden', detail);
+    $('detailView').classList.toggle('hidden', !detail);
+    window.scrollTo(0, 0);
+  }
+
+  async function openDetail(sym, push){
+    currentSym = sym;
+    if (push) history.pushState({ sym }, '', '#' + encodeURIComponent(sym));
+    showView(true);
+    $('dTitle').textContent = sym;
+    $('dPrice').textContent = '';
+    $('chartWrap').innerHTML = '';
+    $('stats').innerHTML = '';
+    const msg = $('detailMsg');
+
+    if (isDemo()){ series = demoSeries(sym); hideMsg(msg); renderDetail(); return; }
+
+    const key = store.get(KEY_TD);
+    if (!key){ showMsg(msg, 'Trag unter ⚙️ deinen Twelve-Data-Key ein, um Kursverlauf und Prognose zu sehen.'); return; }
+
+    const cached = cacheGet('ts_' + sym, 6 * 3600e3);
+    if (cached){ series = cached; hideMsg(msg); renderDetail(); return; }
+
+    showMsg(msg, 'Lade Kursdaten …');
+    try {
+      const url = 'https://api.twelvedata.com/time_series?interval=1day&outputsize=250&symbol='
+        + encodeURIComponent(sym) + '&apikey=' + encodeURIComponent(key);
+      const data = await getJSON(url);
+      if (data.status === 'error' || !Array.isArray(data.values)) throw new Error(data.message || 'Keine Kursdaten gefunden.');
+      const pts = data.values
+        .map(v => ({ d: v.datetime.slice(0, 10), c: parseFloat(v.close) }))
+        .filter(p => isFinite(p.c) && p.c > 0)
+        .reverse(); // älteste zuerst
+      if (pts.length < 30) throw new Error('Zu wenige Kursdaten für eine Prognose.');
+      series = { sym, name: data.meta?.symbol || sym, currency: data.meta?.currency || 'USD', pts };
+      cacheSet('ts_' + sym, series);
+      if (currentSym !== sym) return; // inzwischen weitergeklickt
+      hideMsg(msg);
+      renderDetail();
+    } catch (e){
+      showMsg(msg, 'Fehler: ' + e.message, true);
+    }
+  }
+
+  // Random Walk mit Drift auf Log-Renditen
+  function forecast(pts, h, win = 60){
+    const closes = pts.map(p => p.c).slice(-(win + 1));
+    const r = [];
+    for (let i = 1; i < closes.length; i++) r.push(Math.log(closes[i] / closes[i - 1]));
+    const mu = r.reduce((a, b) => a + b, 0) / r.length;
+    const sigma = Math.sqrt(r.reduce((a, b) => a + (b - mu) ** 2, 0) / (r.length - 1));
+    const last = closes[closes.length - 1];
+    const z = 1.645; // ~90 %
+    const out = [];
+    let date = new Date(pts[pts.length - 1].d + 'T12:00:00');
+    for (let k = 1; k <= h; k++){
+      do { date.setDate(date.getDate() + 1); } while (date.getDay() === 0 || date.getDay() === 6);
+      out.push({
+        d: date.toISOString().slice(0, 10),
+        mid: last * Math.exp(mu * k),
+        lo:  last * Math.exp(mu * k - z * sigma * Math.sqrt(k)),
+        hi:  last * Math.exp(mu * k + z * sigma * Math.sqrt(k))
+      });
+    }
+    return { mu, sigma, last, out };
+  }
+
+  function renderDetail(){
+    if (!series) return;
+    const { pts, currency } = series;
+    const fc = forecast(pts, horizon);
+    const cur = currency === 'USD' ? '$' : currency;
+    $('dPrice').textContent = fmt(fc.last) + ' ' + cur;
+
+    $('chartWrap').innerHTML = chartSVG(pts.slice(-90), fc, cur);
+
+    const end = fc.out[fc.out.length - 1];
+    $('stats').innerHTML = [
+      ['Prognose in ' + horizon + ' Tagen', fmt(end.mid) + ' ' + cur, pct(end.mid / fc.last - 1)],
+      ['90 %-Spanne', fmt(end.lo) + ' – ' + fmt(end.hi), pct(end.lo / fc.last - 1) + ' / ' + pct(end.hi / fc.last - 1)],
+      ['Trend (60 T, p. a.)', pct(Math.exp(fc.mu * 252) - 1), 'aus Ø Tagesrendite'],
+      ['Volatilität (p. a.)', fmt(fc.sigma * Math.sqrt(252) * 100, 0) + ' %', 'Schwankungsbreite']
+    ].map(([k, v, s]) => `<div class="stat"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div><div class="k">${esc(s)}</div></div>`).join('');
+  }
+
+  function chartSVG(hist, fc, cur){
+    const W = 600, H = 300, L = 8, R = 70, T = 14, B = 30;
+    const n = hist.length, m = fc.out.length, total = n - 1 + m;
+    const ys = hist.map(p => p.c).concat(fc.out.flatMap(p => [p.lo, p.hi]));
+    let min = Math.min(...ys), max = Math.max(...ys);
+    const pad = (max - min) * 0.06 || max * 0.05; min -= pad; max += pad;
+    const x = i => L + (i / total) * (W - L - R);
+    const y = v => T + (1 - (v - min) / (max - min)) * (H - T - B);
+
+    const histPath = hist.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p.c).toFixed(1)).join(' ');
+    const fcPts = [{ i: n - 1, mid: fc.last, lo: fc.last, hi: fc.last }]
+      .concat(fc.out.map((p, k) => ({ i: n + k, ...p })));
+    const midPath = fcPts.map((p, k) => (k ? 'L' : 'M') + x(p.i).toFixed(1) + ' ' + y(p.mid).toFixed(1)).join(' ');
+    const band = fcPts.map(p => x(p.i).toFixed(1) + ',' + y(p.hi).toFixed(1))
+      .concat(fcPts.slice().reverse().map(p => x(p.i).toFixed(1) + ',' + y(p.lo).toFixed(1))).join(' ');
+
+    const grid = [0, 0.5, 1].map(f => {
+      const v = min + f * (max - min), yy = y(v).toFixed(1);
+      return `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="var(--line)"/>
+              <text x="${W - R + 6}" y="${(+yy + 4)}">${fmt(v, v < 10 ? 2 : 0)}</text>`;
+    }).join('');
+    const xNow = x(n - 1).toFixed(1);
+    const dLabel = d => d.slice(8, 10) + '.' + d.slice(5, 7) + '.';
+
+    return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Kursverlauf und Prognose">
+      ${grid}
+      <line x1="${xNow}" x2="${xNow}" y1="${T}" y2="${H - B}" stroke="var(--line)" stroke-dasharray="3 3"/>
+      <polygon points="${band}" fill="var(--band)"/>
+      <path d="${histPath}" fill="none" stroke="var(--fg)" stroke-width="1.8" stroke-linejoin="round"/>
+      <path d="${midPath}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-dasharray="5 4"/>
+      <text x="${L}" y="${H - 8}">${dLabel(hist[0].d)}</text>
+      <text x="${+xNow - 6}" y="${T + 14}" text-anchor="end">heute</text>
+      <text x="${W - R}" y="${H - 8}" text-anchor="end">${dLabel(fc.out[m - 1].d)}</text>
+    </svg>`;
+  }
+
+  $('horizon').onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    horizon = +b.dataset.h;
+    [...$('horizon').children].forEach(x => x.classList.toggle('on', x === b));
+    renderDetail();
+  };
+  $('btnBack').onclick = () => history.length > 1 ? history.back() : (showView(false), history.replaceState(null, '', '#'));
+  window.addEventListener('popstate', () => {
+    const s = decodeURIComponent(location.hash.slice(1));
+    s ? openDetail(s, false) : showView(false);
+  });
+
+  // ---------- Start ----------
+  updateDemoUI();
+  loadMovers(false);
+  const startSym = decodeURIComponent(location.hash.slice(1));
+  if (startSym) openDetail(startSym, false);
+})();
+</script>
+</body>
+</html>
