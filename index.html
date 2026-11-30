@@ -50,6 +50,7 @@
     padding:12px 4px;border-bottom:1px solid var(--line);cursor:pointer}
   ul.list li:last-child{border-bottom:none}
   .tk{font-weight:600}
+  .nm{display:block;font-size:13px;color:var(--muted);font-weight:400;max-width:58vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .num{font-variant-numeric:tabular-nums;text-align:right}
   .up{color:var(--up)} .down{color:var(--down)}
   .msg{padding:12px;border-radius:10px;background:var(--card);border:1px solid var(--line);font-size:14px}
@@ -130,6 +131,7 @@
         <h2 id="dTitle" style="margin:0"></h2>
         <span id="dPrice" class="num" style="font-weight:600"></span>
       </div>
+      <div id="dName" class="muted" style="margin-top:2px"></div>
       <div class="tabs" id="horizon" style="margin-top:12px">
         <button data-h="5">5 Tage</button>
         <button data-h="10" class="on">10 Tage</button>
@@ -143,6 +145,11 @@
         werden fortgeschrieben; das Band zeigt den Bereich, in dem der Kurs mit ca. 90 % Wahrscheinlichkeit
         landen würde, <em>wenn</em> sich das Verhalten nicht ändert.
       </p>
+    </div>
+    <div class="card hidden" id="aboutCard">
+      <h2>Über das Unternehmen</h2>
+      <p id="aboutText" style="margin:0 0 8px"></p>
+      <p class="muted small" id="aboutSrc" style="margin:0"></p>
     </div>
   </section>
 
@@ -211,6 +218,117 @@
       return { d, c: Math.max(p, 0.05) };
     });
     return { sym, name: sym, currency: 'USD', pts, demo: true };
+  }
+
+  const DEMO_NAMES = {
+    NOVX:'Novax Biotech', QBTX:'Qubitex Computing', HELIX:'Helix Genomics', ORBT:'Orbital Launch Systems',
+    VOLTA:'Volta Batteries', KRNL:'Kernel Semiconductors', LUMA:'Luma Solar', ZEPH:'Zephyr Robotics',
+    PYRO:'Pyro Energy', AXON9:'Axon Nine Medical', MERID:'Meridian Logistics', FJORD:'Fjord Shipping',
+    CRUX:'Crux Security Software', STRAT:'Stratos Aerospace', EMBR:'Ember Foods', TIDE:'Tide Water Utilities',
+    NEXA:'Nexa Cloud', BOLT7:'Bolt Seven Motors', QUILL:'Quill Media', SOLR:'Solaris Mining',
+    DRFT:'Drift Gaming', GLYPH:'Glyph AI', RIVET:'Rivet Industrial', ARCO:'Arco Pharma',
+    VANTX:'Vantex Payments', HALO8:'Halo Eight Health', PIXL:'Pixel Display Tech', CEDR:'Cedar Homes',
+    MAGN:'Magnet Materials', OKTA9:'Oktavia Networks'
+  };
+
+  const DEMO_INFO = {
+    NOVX:'Medikamente gegen seltene Krankheiten', QBTX:'Quantencomputer für Industriekunden',
+    HELIX:'Gentests und Erbgut-Analysen', ORBT:'kleine Raketen für Satellitenstarts',
+    VOLTA:'Akkus für Elektroautos', KRNL:'Computerchips für Rechenzentren', LUMA:'Solarmodule für Hausdächer',
+    ZEPH:'Lagerroboter für Onlinehändler', PYRO:'Wasserstoff-Kraftwerke', AXON9:'Geräte für die Nervenmedizin',
+    MERID:'Paketlogistik und Lagerhäuser', FJORD:'Containerschiffe', CRUX:'Software gegen Cyberangriffe',
+    STRAT:'Bauteile für Flugzeuge', EMBR:'Tiefkühlgerichte', TIDE:'Wasserversorgung für Städte',
+    NEXA:'Cloud-Speicher für Firmen', BOLT7:'Elektro-Motorräder', QUILL:'Streaming und Podcasts',
+    SOLR:'Abbau von Lithium und Kupfer', DRFT:'Videospiele fürs Handy', GLYPH:'KI-Software für Texte und Bilder',
+    RIVET:'Industriemaschinen', ARCO:'Generika und Schmerzmittel', VANTX:'Online-Bezahldienste',
+    HALO8:'Arztpraxen-Software', PIXL:'Bildschirme für Smartphones', CEDR:'Bau von Einfamilienhäusern',
+    MAGN:'Spezialmetalle für Magnete', OKTA9:'Glasfasernetze'
+  };
+
+  // ---------- Unternehmensbeschreibung (Wikipedia, ohne Key) ----------
+  function showAbout(text, srcHtml){
+    $('aboutText').textContent = text;
+    $('aboutSrc').innerHTML = srcHtml;
+    $('aboutCard').classList.remove('hidden');
+  }
+
+  // Präzise Zuordnung: Börsenkürzel an NASDAQ/NYSE in Wikidata → Wikipedia-Artikel
+  async function wikiFromWikidata(sym){
+    if (!/^[A-Z0-9.\-]{1,10}$/.test(sym)) return null;
+    const q = `SELECT ?de ?en WHERE {
+      ?item p:P414 ?s . ?s pq:P249 "${sym}" ; ps:P414 ?ex .
+      VALUES ?ex { wd:Q82059 wd:Q13677 }
+      OPTIONAL { ?de schema:about ?item ; schema:isPartOf <https://de.wikipedia.org/> . }
+      OPTIONAL { ?en schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> . }
+    } LIMIT 5`;
+    const data = await getJSON('https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(q));
+    const rows = data.results?.bindings || [];
+    const title = u => decodeURIComponent(u.split('/wiki/')[1] || '');
+    const de = rows.find(r => r.de), en = rows.find(r => r.en);
+    if (de) return { lang: 'de', title: title(de.de.value) };
+    if (en) return { lang: 'en', title: title(en.en.value) };
+    return null;
+  }
+
+  // Notlösung: Suche nach dem Firmennamen
+  async function wikiFromSearch(name){
+    const clean = (name || '').replace(/\b(Class [A-Z]|Common Stock|Ordinary Shares?|American Depositary Shares?|Inc|Corp(oration)?|Ltd|plc|Holdings?|Co|N\.V|S\.A)\b\.?|,/gi, ' ').replace(/\s+/g, ' ').trim();
+    if (!clean) return null;
+    const data = await getJSON('https://de.wikipedia.org/w/api.php?action=query&list=search&srlimit=1&format=json&origin=*&srsearch='
+      + encodeURIComponent(clean + ' Unternehmen'));
+    const hit = data.query?.search?.[0];
+    return hit ? { lang: 'de', title: hit.title, guessed: true } : null;
+  }
+
+  async function loadAbout(sym){
+    $('aboutCard').classList.add('hidden');
+    if (isDemo()){
+      showAbout(`${DEMO_NAMES[sym] || sym} ist ein frei erfundenes Unternehmen für diese Demo. Fiktives Geschäftsfeld: ${DEMO_INFO[sym] || 'unbekannt'}.`,
+        'Fiktive Beschreibung (Demo)');
+      return;
+    }
+    const render = d => {
+      if (currentSym !== sym) return;
+      let src = `Quelle: <a href="${esc(d.url)}" target="_blank" rel="noopener">Wikipedia</a>`;
+      if (d.lang === 'en') src += ' (nur auf Englisch verfügbar)';
+      if (d.guessed) src += ' · per Namenssuche zugeordnet, bitte prüfen';
+      showAbout(d.text, src);
+    };
+    const cached = cacheGet('about_' + sym, 30 * 86400e3);
+    if (cached){ render(cached); return; }
+    try {
+      const page = await wikiFromWikidata(sym).catch(() => null) || await wikiFromSearch(names[sym]);
+      if (!page) return;
+      const sum = await getJSON(`https://${page.lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(page.title.replace(/ /g, '_'))}`);
+      if (!sum.extract || sum.type === 'disambiguation') return;
+      const d = { text: sum.extract, url: sum.content_urls?.desktop?.page || '', lang: page.lang, guessed: !!page.guessed };
+      cacheSet('about_' + sym, d);
+      render(d);
+    } catch { /* Beschreibung ist optional */ }
+  }
+
+  // Firmennamen für echte Daten: einmal von Twelve Data laden, 7 Tage zwischenspeichern
+  let names = {};
+  function nameOf(sym){
+    if (isDemo()) return (DEMO_NAMES[sym] || sym) + ' (fiktiv)';
+    return names[sym] || '';
+  }
+  async function loadNames(){
+    if (isDemo()) return;
+    const key = store.get(KEY_TD);
+    if (!key) return;
+    const cached = cacheGet('names', 7 * 86400e3);
+    if (cached){ names = cached; return; }
+    try {
+      const data = await getJSON('https://api.twelvedata.com/stocks?country=United%20States&apikey=' + encodeURIComponent(key));
+      if (!Array.isArray(data.data)) return;
+      const map = {};
+      for (const x of data.data) if (x.symbol && x.name && !map[x.symbol]) map[x.symbol] = x.name;
+      names = map;
+      cacheSet('names', map);
+      renderList();
+      if (series && !isDemo()) $('dName').textContent = nameOf(series.sym);
+    } catch { /* Namen sind optional */ }
   }
 
   const DEMO_TICKERS = ['NOVX','QBTX','HELIX','ORBT','VOLTA','KRNL','LUMA','ZEPH','PYRO','AXON9',
@@ -286,6 +404,7 @@
     updateDemoUI();
     showView(false);
     loadMovers(false);
+    loadNames();
   };
   $('btnClear').onclick = () => {
     store.del(KEY_AV); store.del(KEY_TD);
@@ -328,7 +447,7 @@
     $('list').innerHTML = items.length ? items.map(x => {
       const ch = parseFloat(x.change_percentage);
       return `<li data-sym="${esc(x.ticker)}">
-        <span class="tk">${esc(x.ticker)}</span>
+        <span class="tk">${esc(x.ticker)}<span class="nm">${esc(nameOf(x.ticker))}</span></span>
         <span class="num">${fmt(parseFloat(x.price))} $<br>
           <span class="small ${ch >= 0 ? 'up' : 'down'}">${ch >= 0 ? '+' : ''}${fmt(ch,1)} %</span></span>
       </li>`;
@@ -368,6 +487,8 @@
     if (push) history.pushState({ sym }, '', '#' + encodeURIComponent(sym));
     showView(true);
     $('dTitle').textContent = sym;
+    $('dName').textContent = nameOf(sym);
+    loadAbout(sym);
     $('dPrice').textContent = '';
     $('chartWrap').innerHTML = '';
     $('stats').innerHTML = '';
@@ -494,6 +615,7 @@
   // ---------- Start ----------
   updateDemoUI();
   loadMovers(false);
+  loadNames();
   const startSym = decodeURIComponent(location.hash.slice(1));
   if (startSym) openDetail(startSym, false);
 })();
