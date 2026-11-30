@@ -109,6 +109,7 @@
         <button data-tab="most_actively_traded">Meistgehandelt</button>
       </div>
       <label class="toggle"><input type="checkbox" id="hidePenny" checked> Pennystocks (&lt; 1 $) ausblenden</label>
+      <label class="toggle"><input type="checkbox" id="onlyUp"> Nur Prognose nach oben ↑ (10 Tage)</label>
       <div id="listMsg" class="msg hidden" style="margin-top:12px"></div>
       <ul class="list" id="list"></ul>
       <p class="muted small" id="listMeta"></p>
@@ -417,14 +418,15 @@
   async function loadMovers(force){
     const key = store.get(KEY_AV);
     const msg = $('listMsg');
-    if (isDemo()){ movers = demoMovers(); hideMsg(msg); renderList(); return; }
+    for (const k in listFc) delete listFc[k];
+    if (isDemo()){ movers = demoMovers(); hideMsg(msg); renderList(); loadListForecasts(); return; }
     if (!key){
       $('list').innerHTML = '';
       showMsg(msg, 'Trag oben unter ⚙️ deinen Alpha-Vantage-Key ein, um die Trend-Liste zu laden.');
       return;
     }
     const cached = force ? null : cacheGet('movers', 6 * 3600e3);
-    if (cached){ movers = cached; hideMsg(msg); renderList(); return; }
+    if (cached){ movers = cached; hideMsg(msg); renderList(); loadListForecasts(); return; }
 
     showMsg(msg, 'Lade Trend-Liste …');
     try {
@@ -435,6 +437,7 @@
       cacheSet('movers', data);
       hideMsg(msg);
       renderList();
+      loadListForecasts();
     } catch (e){
       showMsg(msg, 'Konnte die Trend-Liste nicht laden: ' + e.message, true);
     }
@@ -443,15 +446,24 @@
   function renderList(){
     if (!movers) return;
     const hidePenny = $('hidePenny').checked;
-    const items = (movers[tab] || []).filter(x => !hidePenny || parseFloat(x.price) >= 1);
+    const onlyUp = $('onlyUp').checked;
+    let items = (movers[tab] || []).filter(x => !hidePenny || parseFloat(x.price) >= 1);
+    const pending = onlyUp && items.some(x => !(x.ticker in listFc));
+    if (onlyUp){
+      items = items.filter(x => listFc[x.ticker] > 0)
+        .sort((a, b) => listFc[b.ticker] - listFc[a.ticker]);
+    }
     $('list').innerHTML = items.length ? items.map(x => {
       const ch = parseFloat(x.change_percentage);
+      const f = listFc[x.ticker];
+      const fcLine = (typeof f === 'number')
+        ? `<br><span class="small ${f >= 0 ? 'up' : 'down'}">Prognose 10 T: ${pct(f)}</span>` : '';
       return `<li data-sym="${esc(x.ticker)}">
         <span class="tk">${esc(x.ticker)}<span class="nm">${esc(nameOf(x.ticker))}</span></span>
         <span class="num">${fmt(parseFloat(x.price))} $<br>
-          <span class="small ${ch >= 0 ? 'up' : 'down'}">${ch >= 0 ? '+' : ''}${fmt(ch,1)} %</span></span>
+          <span class="small ${ch >= 0 ? 'up' : 'down'}">${ch >= 0 ? '+' : ''}${fmt(ch,1)} %</span>${fcLine}</span>
       </li>`;
-    }).join('') : '<li class="muted">Keine Einträge.</li>';
+    }).join('') : `<li class="muted">${pending ? 'Prognosen werden berechnet …' : 'Keine Einträge.'}</li>`;
     $('listMeta').textContent = movers.last_updated ? 'Stand: ' + movers.last_updated : '';
   }
 
@@ -460,8 +472,10 @@
     tab = b.dataset.tab;
     [...$('tabs').children].forEach(x => x.classList.toggle('on', x === b));
     renderList();
+    loadListForecasts();
   };
-  $('hidePenny').onchange = renderList;
+  $('hidePenny').onchange = () => { renderList(); loadListForecasts(); };
+  $('onlyUp').onchange = () => { renderList(); loadListForecasts(); };
   $('btnRefresh').onclick = () => loadMovers(true);
   $('list').onclick = e => {
     const li = e.target.closest('li[data-sym]');
@@ -482,6 +496,69 @@
     window.scrollTo(0, 0);
   }
 
+  // Kursdaten holen: Demo → Cache → Twelve Data
+  async function getSeries(sym){
+    if (isDemo()) return demoSeries(sym);
+    const cached = cacheGet('ts_' + sym, 6 * 3600e3);
+    if (cached) return cached;
+    const key = store.get(KEY_TD);
+    if (!key) throw new Error('Trag unter ⚙️ deinen Twelve-Data-Key ein, um Kursverlauf und Prognose zu sehen.');
+    const url = 'https://api.twelvedata.com/time_series?interval=1day&outputsize=250&symbol='
+      + encodeURIComponent(sym) + '&apikey=' + encodeURIComponent(key);
+    const data = await getJSON(url);
+    if (data.status === 'error' || !Array.isArray(data.values)){
+      const err = new Error(data.message || 'Keine Kursdaten gefunden.');
+      err.rateLimit = data.code === 429 || /credits|minute|limit/i.test(data.message || '');
+      throw err;
+    }
+    const pts = data.values
+      .map(v => ({ d: v.datetime.slice(0, 10), c: parseFloat(v.close) }))
+      .filter(p => isFinite(p.c) && p.c > 0)
+      .reverse(); // älteste zuerst
+    if (pts.length < 30) throw new Error('Zu wenige Kursdaten für eine Prognose.');
+    const s = { sym, name: data.meta?.symbol || sym, currency: data.meta?.currency || 'USD', pts };
+    cacheSet('ts_' + sym, s);
+    return s;
+  }
+
+  // ---------- Prognosen für die ganze Liste (für den Filter) ----------
+  const listFc = {};          // Symbol → Prognose in % (10 Tage) oder null bei Fehler
+  let fcRun = 0;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  function fcPct(series){
+    const f = forecast(series.pts, 10);
+    return f.out[f.out.length - 1].mid / f.last - 1;
+  }
+
+  async function loadListForecasts(){
+    if (!movers || !$('onlyUp').checked) return;
+    const run = ++fcRun;
+    const hidePenny = $('hidePenny').checked;
+    const todo = (movers[tab] || [])
+      .filter(x => !hidePenny || parseFloat(x.price) >= 1)
+      .map(x => x.ticker)
+      .filter(t => !(t in listFc));
+    const msg = $('listMsg');
+    let done = 0;
+    for (const sym of todo){
+      if (run !== fcRun || !$('onlyUp').checked) return;   // abgebrochen
+      const fromNet = !isDemo() && !cacheGet('ts_' + sym, 6 * 3600e3);
+      if (fromNet) showMsg(msg, `Berechne Prognosen … ${done + 1}/${todo.length} (der kostenlose Tarif erlaubt nur 8 Abrufe pro Minute, das dauert etwas)`);
+      try {
+        listFc[sym] = fcPct(await getSeries(sym));
+      } catch (e){
+        if (e.rateLimit){ showMsg(msg, 'Abruf-Limit erreicht – warte eine Minute …'); await sleep(61000); 
+          try { listFc[sym] = fcPct(await getSeries(sym)); } catch { listFc[sym] = null; } }
+        else listFc[sym] = null;
+      }
+      done++;
+      renderList();
+      if (fromNet) await sleep(8000);
+    }
+    if (run === fcRun) hideMsg(msg);
+  }
+
   async function openDetail(sym, push){
     currentSym = sym;
     if (push) history.pushState({ sym }, '', '#' + encodeURIComponent(sym));
@@ -494,32 +571,16 @@
     $('stats').innerHTML = '';
     const msg = $('detailMsg');
 
-    if (isDemo()){ series = demoSeries(sym); hideMsg(msg); renderDetail(); return; }
-
-    const key = store.get(KEY_TD);
-    if (!key){ showMsg(msg, 'Trag unter ⚙️ deinen Twelve-Data-Key ein, um Kursverlauf und Prognose zu sehen.'); return; }
-
-    const cached = cacheGet('ts_' + sym, 6 * 3600e3);
-    if (cached){ series = cached; hideMsg(msg); renderDetail(); return; }
-
     showMsg(msg, 'Lade Kursdaten …');
     try {
-      const url = 'https://api.twelvedata.com/time_series?interval=1day&outputsize=250&symbol='
-        + encodeURIComponent(sym) + '&apikey=' + encodeURIComponent(key);
-      const data = await getJSON(url);
-      if (data.status === 'error' || !Array.isArray(data.values)) throw new Error(data.message || 'Keine Kursdaten gefunden.');
-      const pts = data.values
-        .map(v => ({ d: v.datetime.slice(0, 10), c: parseFloat(v.close) }))
-        .filter(p => isFinite(p.c) && p.c > 0)
-        .reverse(); // älteste zuerst
-      if (pts.length < 30) throw new Error('Zu wenige Kursdaten für eine Prognose.');
-      series = { sym, name: data.meta?.symbol || sym, currency: data.meta?.currency || 'USD', pts };
-      cacheSet('ts_' + sym, series);
+      const s = await getSeries(sym);
       if (currentSym !== sym) return; // inzwischen weitergeklickt
+      series = s;
+      listFc[sym] = fcPct(s);
       hideMsg(msg);
       renderDetail();
     } catch (e){
-      showMsg(msg, 'Fehler: ' + e.message, true);
+      if (currentSym === sym) showMsg(msg, e.message, true);
     }
   }
 
