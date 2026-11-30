@@ -100,15 +100,17 @@
   <section id="listView">
     <div class="card">
       <div class="row" style="justify-content:space-between;margin-bottom:10px">
-        <h2 style="margin:0" id="listTitle">Im Trend (USA)</h2>
+        <h2 style="margin:0" id="listTitle">Aktien (USA)</h2>
         <button id="btnRefresh" class="small">↻ Aktualisieren</button>
       </div>
       <div class="tabs" id="tabs">
         <button data-tab="top_gainers" class="on">Gewinner</button>
         <button data-tab="top_losers">Verlierer</button>
         <button data-tab="most_actively_traded">Meistgehandelt</button>
+        <button data-tab="famous">Bekannt</button>
+        <button data-tab="favs">⭐ Favoriten</button>
       </div>
-      <label class="toggle"><input type="checkbox" id="hidePenny" checked> Pennystocks (&lt; 1 $) ausblenden</label>
+      <label class="toggle" id="hidePennyRow"><input type="checkbox" id="hidePenny" checked> Pennystocks (&lt; 1 $) ausblenden</label>
       <label class="toggle"><input type="checkbox" id="onlyUp"> Nur Prognose nach oben ↑ (10 Tage)</label>
       <div id="listMsg" class="msg hidden" style="margin-top:12px"></div>
       <ul class="list" id="list"></ul>
@@ -129,7 +131,8 @@
     <button id="btnBack" style="margin-bottom:12px">← Zurück</button>
     <div class="card">
       <div class="row" style="justify-content:space-between;align-items:baseline">
-        <h2 id="dTitle" style="margin:0"></h2>
+        <div class="row" style="gap:4px"><h2 id="dTitle" style="margin:0"></h2>
+          <button class="icon" id="btnFav" aria-label="Zu Favoriten hinzufügen">☆</button></div>
         <span id="dPrice" class="num" style="font-weight:600"></span>
       </div>
       <div id="dName" class="muted" style="margin-top:2px"></div>
@@ -183,7 +186,7 @@
   function updateDemoUI(){
     const d = isDemo();
     $('demoBanner').classList.toggle('hidden', !d);
-    $('listTitle').textContent = d ? 'Im Trend (Demo)' : 'Im Trend (USA)';
+    $('listTitle').textContent = d ? 'Aktien (Demo)' : 'Aktien (USA)';
   }
 
   // ---------- Demo-Daten (deterministisch pro Symbol) ----------
@@ -312,7 +315,7 @@
   let names = {};
   function nameOf(sym){
     if (isDemo()) return (DEMO_NAMES[sym] || sym) + ' (fiktiv)';
-    return names[sym] || '';
+    return names[sym] || FAMOUS[sym] || '';
   }
   async function loadNames(){
     if (isDemo()) return;
@@ -412,70 +415,132 @@
     $('avKey').value = ''; $('tdKey').value = '';
   };
 
-  // ---------- Trend-Liste (Alpha Vantage) ----------
+  // ---------- Listen: Trend (Alpha Vantage), Bekannt, Favoriten ----------
   let movers = null, tab = 'top_gainers';
+  const rowData = {};          // Symbol → { price, ch } aus eigenen Kursdaten (Bekannt/Favoriten)
+  const isMoverTab = t => t === 'top_gainers' || t === 'top_losers' || t === 'most_actively_traded';
+
+  const FAMOUS = {
+    AAPL:'Apple', MSFT:'Microsoft', NVDA:'NVIDIA', AMZN:'Amazon', GOOGL:'Alphabet (Google)',
+    META:'Meta (Facebook, Instagram)', TSLA:'Tesla', NFLX:'Netflix', JPM:'JPMorgan Chase',
+    V:'Visa', KO:'Coca-Cola', MCD:"McDonald's", DIS:'Walt Disney', NKE:'Nike'
+  };
+
+  // Favoriten (nur im eigenen Browser gespeichert)
+  const KEY_FAV = 'tp_favs';
+  function getFavs(){
+    try { const a = JSON.parse(store.get(KEY_FAV) || '[]'); return Array.isArray(a) ? a.filter(x => typeof x === 'string') : []; }
+    catch { return []; }
+  }
+  const isFav = s => getFavs().includes(s);
+  function toggleFav(s){
+    const a = getFavs(), i = a.indexOf(s);
+    i >= 0 ? a.splice(i, 1) : a.push(s);
+    store.set(KEY_FAV, JSON.stringify(a));
+    updateStar();
+  }
+  function updateStar(){
+    const on = currentSym && isFav(currentSym);
+    $('btnFav').textContent = on ? '★' : '☆';
+    $('btnFav').setAttribute('aria-label', on ? 'Aus Favoriten entfernen' : 'Zu Favoriten hinzufügen');
+  }
+  $('btnFav').onclick = () => currentSym && toggleFav(currentSym);
 
   async function loadMovers(force){
     const key = store.get(KEY_AV);
     const msg = $('listMsg');
     for (const k in listFc) delete listFc[k];
-    if (isDemo()){ movers = demoMovers(); hideMsg(msg); renderList(); loadListForecasts(); return; }
-    if (!key){
-      $('list').innerHTML = '';
-      showMsg(msg, 'Trag oben unter ⚙️ deinen Alpha-Vantage-Key ein, um die Trend-Liste zu laden.');
-      return;
-    }
+    for (const k in rowData) delete rowData[k];
+    if (isDemo()){ movers = demoMovers(); hideMsg(msg); renderList(); loadTab(); return; }
+    if (!key){ movers = null; renderList(); loadTab(); return; }
     const cached = force ? null : cacheGet('movers', 6 * 3600e3);
-    if (cached){ movers = cached; hideMsg(msg); renderList(); loadListForecasts(); return; }
+    if (cached){ movers = cached; hideMsg(msg); renderList(); loadTab(); return; }
 
-    showMsg(msg, 'Lade Trend-Liste …');
+    if (isMoverTab(tab)) showMsg(msg, 'Lade Trend-Liste …');
     try {
       const data = await getJSON('https://www.alphavantage.co/query?function=TOP_GAINERS_LOSERS&apikey=' + encodeURIComponent(key));
       const problem = data['Error Message'] || data['Information'] || data['Note'];
       if (problem || !data.top_gainers) throw new Error(problem || 'Unerwartete Antwort von Alpha Vantage.');
       movers = data;
       cacheSet('movers', data);
-      hideMsg(msg);
+      if (isMoverTab(tab)) hideMsg(msg);
       renderList();
-      loadListForecasts();
+      loadTab();
     } catch (e){
-      showMsg(msg, 'Konnte die Trend-Liste nicht laden: ' + e.message, true);
+      if (isMoverTab(tab)) showMsg(msg, 'Konnte die Trend-Liste nicht laden: ' + e.message, true);
     }
   }
 
-  function renderList(){
-    if (!movers) return;
-    const hidePenny = $('hidePenny').checked;
-    const onlyUp = $('onlyUp').checked;
-    let items = (movers[tab] || []).filter(x => !hidePenny || parseFloat(x.price) >= 1);
-    const pending = onlyUp && items.some(x => !(x.ticker in listFc));
-    if (onlyUp){
-      items = items.filter(x => listFc[x.ticker] > 0)
-        .sort((a, b) => listFc[b.ticker] - listFc[a.ticker]);
+  function tabSymbols(){
+    if (tab === 'famous') return Object.keys(FAMOUS);
+    if (tab === 'favs') return getFavs();
+    if (!movers) return [];
+    const hp = $('hidePenny').checked;
+    return (movers[tab] || []).filter(x => !hp || parseFloat(x.price) >= 1).map(x => x.ticker);
+  }
+  function rowFor(sym){
+    if (isMoverTab(tab)){
+      const x = (movers?.[tab] || []).find(r => r.ticker === sym);
+      return x ? { price: parseFloat(x.price), ch: parseFloat(x.change_percentage) } : null;
     }
-    $('list').innerHTML = items.length ? items.map(x => {
-      const ch = parseFloat(x.change_percentage);
-      const f = listFc[x.ticker];
-      const fcLine = (typeof f === 'number')
-        ? `<br><span class="small ${f >= 0 ? 'up' : 'down'}">Prognose 10 T: ${pct(f)}</span>` : '';
-      return `<li data-sym="${esc(x.ticker)}">
-        <span class="tk">${esc(x.ticker)}<span class="nm">${esc(nameOf(x.ticker))}</span></span>
-        <span class="num">${fmt(parseFloat(x.price))} $<br>
-          <span class="small ${ch >= 0 ? 'up' : 'down'}">${ch >= 0 ? '+' : ''}${fmt(ch,1)} %</span>${fcLine}</span>
+    return rowData[sym] || null;
+  }
+
+  function renderList(){
+    const list = $('list'), msg = $('listMsg'), meta = $('listMeta');
+    $('hidePennyRow').classList.toggle('hidden', !isMoverTab(tab));
+    meta.textContent = '';
+    const hint = t => { list.innerHTML = `<li class="muted" style="cursor:default">${t}</li>`; };
+
+    if (isMoverTab(tab) && !movers){
+      if (!isDemo() && !store.get(KEY_AV)) showMsg(msg, 'Trag oben unter ⚙️ deinen Alpha-Vantage-Key ein, um die Trend-Liste zu laden.');
+      list.innerHTML = ''; return;
+    }
+    if (!isMoverTab(tab) && !isDemo() && !store.get(KEY_TD)){
+      hideMsg(msg); hint('Für diese Liste brauchst du einen Twelve-Data-Key (⚙️).'); return;
+    }
+    if (tab === 'famous' && isDemo()){
+      hideMsg(msg); hint('Bekannte Aktien gibt es nur mit echten Daten. In der Demo wären alle Kurse erfunden – das wäre bei Apple &amp; Co. irreführend.'); return;
+    }
+    if (tab === 'favs' && !getFavs().length){
+      hideMsg(msg); hint('Noch keine Favoriten. Öffne eine Aktie und tippe oben auf ☆.'); return;
+    }
+
+    const onlyUp = $('onlyUp').checked;
+    let syms = tabSymbols();
+    const pending = syms.some(s => !(s in listFc));
+    if (onlyUp) syms = syms.filter(s => listFc[s] > 0).sort((a, b) => listFc[b] - listFc[a]);
+
+    list.innerHTML = syms.length ? syms.map(sym => {
+      const r = rowFor(sym), f = listFc[sym];
+      let right;
+      if (r){
+        const fcLine = (typeof f === 'number')
+          ? `<br><span class="small ${f >= 0 ? 'up' : 'down'}">Prognose 10 T: ${pct(f)}</span>` : '';
+        right = `${fmt(r.price)} $<br><span class="small ${r.ch >= 0 ? 'up' : 'down'}">${r.ch >= 0 ? '+' : ''}${fmt(r.ch, 1)} %</span>${fcLine}`;
+      } else {
+        right = `<span class="muted small">${f === null ? 'keine Daten' : 'lädt …'}</span>`;
+      }
+      return `<li data-sym="${esc(sym)}">
+        <span class="tk">${esc(sym)}${isFav(sym) ? ' <span class="small">⭐</span>' : ''}<span class="nm">${esc(nameOf(sym))}</span></span>
+        <span class="num">${right}</span>
       </li>`;
-    }).join('') : `<li class="muted">${pending ? 'Prognosen werden berechnet …' : 'Keine Einträge.'}</li>`;
-    $('listMeta').textContent = movers.last_updated ? 'Stand: ' + movers.last_updated : '';
+    }).join('') : `<li class="muted">${onlyUp && pending ? 'Prognosen werden berechnet …' : 'Keine Einträge.'}</li>`;
+
+    if (isMoverTab(tab)) meta.textContent = movers.last_updated ? 'Stand: ' + movers.last_updated : '';
+    else meta.textContent = 'Letzter Schlusskurs und Veränderung zum Vortag.';
   }
 
   $('tabs').onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     tab = b.dataset.tab;
     [...$('tabs').children].forEach(x => x.classList.toggle('on', x === b));
+    hideMsg($('listMsg'));
     renderList();
-    loadListForecasts();
+    loadTab();
   };
-  $('hidePenny').onchange = () => { renderList(); loadListForecasts(); };
-  $('onlyUp').onchange = () => { renderList(); loadListForecasts(); };
+  $('hidePenny').onchange = () => { renderList(); loadTab(); };
+  $('onlyUp').onchange = () => { renderList(); loadTab(); };
   $('btnRefresh').onclick = () => loadMovers(true);
   $('list').onclick = e => {
     const li = e.target.closest('li[data-sym]');
@@ -494,6 +559,7 @@
     $('listView').classList.toggle('hidden', detail);
     $('detailView').classList.toggle('hidden', !detail);
     window.scrollTo(0, 0);
+    if (!detail){ renderList(); loadTab(); }
   }
 
   // Kursdaten holen: Demo → Cache → Twelve Data
@@ -521,42 +587,60 @@
     return s;
   }
 
-  // ---------- Prognosen für die ganze Liste (für den Filter) ----------
+  // ---------- Kursdaten für ganze Listen (gedrosselt: max. ~8 Abrufe pro Minute) ----------
+  const TS_TTL = 6 * 3600e3;
   const listFc = {};          // Symbol → Prognose in % (10 Tage) oder null bei Fehler
-  let fcRun = 0;
+  let fcRun = 0, chain = Promise.resolve(), lastNet = 0;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const needsNet = sym => !isDemo() && !cacheGet('ts_' + sym, TS_TTL);
 
   function fcPct(series){
     const f = forecast(series.pts, 10);
     return f.out[f.out.length - 1].mid / f.last - 1;
   }
 
-  async function loadListForecasts(){
-    if (!movers || !$('onlyUp').checked) return;
+  function queuedSeries(sym){
+    const job = chain.then(async () => {
+      if (!needsNet(sym)) return getSeries(sym);
+      const wait = lastNet + 8000 - Date.now();
+      if (wait > 0) await sleep(wait);
+      lastNet = Date.now();
+      try { return await getSeries(sym); }
+      catch (e){
+        if (!e.rateLimit) throw e;
+        showMsg($('listMsg'), 'Abruf-Limit erreicht – warte eine Minute …');
+        await sleep(61000);
+        lastNet = Date.now();
+        return getSeries(sym);
+      }
+    });
+    chain = job.catch(() => {});
+    return job;
+  }
+
+  // Lädt, was der aktuelle Reiter braucht: Kurse (Bekannt/Favoriten) bzw. Prognosen (Filter)
+  async function loadTab(){
     const run = ++fcRun;
-    const hidePenny = $('hidePenny').checked;
-    const todo = (movers[tab] || [])
-      .filter(x => !hidePenny || parseFloat(x.price) >= 1)
-      .map(x => x.ticker)
-      .filter(t => !(t in listFc));
+    if (isMoverTab(tab) && !$('onlyUp').checked) return;
+    if (isMoverTab(tab) && !movers) return;
+    if (!isMoverTab(tab) && !isDemo() && !store.get(KEY_TD)) return;
+    if (tab === 'famous' && isDemo()) return;
+    const todo = tabSymbols().filter(s => !(s in listFc));
     const msg = $('listMsg');
     let done = 0;
     for (const sym of todo){
-      if (run !== fcRun || !$('onlyUp').checked) return;   // abgebrochen
-      const fromNet = !isDemo() && !cacheGet('ts_' + sym, 6 * 3600e3);
-      if (fromNet) showMsg(msg, `Berechne Prognosen … ${done + 1}/${todo.length} (der kostenlose Tarif erlaubt nur 8 Abrufe pro Minute, das dauert etwas)`);
+      if (run !== fcRun) return;   // Reiter gewechselt
+      if (needsNet(sym)) showMsg(msg, `Lade Kursdaten … ${done + 1}/${todo.length} (der kostenlose Tarif erlaubt nur 8 Abrufe pro Minute, beim ersten Mal dauert das etwas)`);
       try {
-        listFc[sym] = fcPct(await getSeries(sym));
-      } catch (e){
-        if (e.rateLimit){ showMsg(msg, 'Abruf-Limit erreicht – warte eine Minute …'); await sleep(61000); 
-          try { listFc[sym] = fcPct(await getSeries(sym)); } catch { listFc[sym] = null; } }
-        else listFc[sym] = null;
-      }
+        const s = await queuedSeries(sym);
+        const n = s.pts.length;
+        rowData[sym] = { price: s.pts[n - 1].c, ch: (s.pts[n - 1].c / s.pts[n - 2].c - 1) * 100 };
+        listFc[sym] = fcPct(s);
+      } catch { listFc[sym] = null; }
       done++;
-      renderList();
-      if (fromNet) await sleep(8000);
+      if (run === fcRun) renderList();
     }
-    if (run === fcRun) hideMsg(msg);
+    if (run === fcRun && todo.length) hideMsg(msg);
   }
 
   async function openDetail(sym, push){
@@ -565,6 +649,7 @@
     showView(true);
     $('dTitle').textContent = sym;
     $('dName').textContent = nameOf(sym);
+    updateStar();
     loadAbout(sym);
     $('dPrice').textContent = '';
     $('chartWrap').innerHTML = '';
@@ -573,10 +658,12 @@
 
     showMsg(msg, 'Lade Kursdaten …');
     try {
+      if (needsNet(sym)) lastNet = Date.now();
       const s = await getSeries(sym);
       if (currentSym !== sym) return; // inzwischen weitergeklickt
       series = s;
       listFc[sym] = fcPct(s);
+      rowData[sym] = { price: s.pts[s.pts.length - 1].c, ch: (s.pts[s.pts.length - 1].c / s.pts[s.pts.length - 2].c - 1) * 100 };
       hideMsg(msg);
       renderDetail();
     } catch (e){
